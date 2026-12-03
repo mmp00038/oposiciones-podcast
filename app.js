@@ -2,16 +2,16 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getDatabase, ref as dbRef, set, onValue } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 
-// 1. PEGA AQUÍ LA CONFIGURACIÓN REAL DE TU FIREBASE
+// 1. CONFIGURACIÓN DE FIREBASE
 const firebaseConfig = {
-    apiKey: "AIzaSyDxijpzkKAmP85H5MqYsS_UnnmS1ySAgC0",
-    authDomain: "oposiciones-tests.firebaseapp.com",
-    databaseURL: "https://oposiciones-tests-default-rtdb.europe-west1.firebasedatabase.app",
-    projectId: "oposiciones-tests",
-    storageBucket: "oposiciones-tests.firebasestorage.app",
-    messagingSenderId: "334815991038",
-    appId: "1:334815991038:web:287c3c46c72ee9837ec1af",
-    measurementId: "G-55K6MR5WKS"
+  apiKey: "AIzaSyDxijpzkKAmP85H5MqYsS_UnnmS1ySAgC0",
+  authDomain: "oposiciones-tests.firebaseapp.com",
+  databaseURL: "https://oposiciones-tests-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "oposiciones-tests",
+  storageBucket: "oposiciones-tests.firebasestorage.app",
+  messagingSenderId: "334815991038",
+  appId: "1:334815991038:web:287c3c46c72ee9837ec1af",
+  measurementId: "G-55K6MR5WKS"
 };
 
 let db = null;
@@ -199,6 +199,11 @@ let ultimoGuardado = 0;
 let bloqueandoGuardado = false;
 
 const audio = document.getElementById("audio-engine");
+// Segundo elemento oculto para precargar la siguiente pista antes de que acabe la actual
+const audioPreload = document.createElement("audio");
+audioPreload.preload = "metadata";
+let urlPrecargada = "";
+
 const listaEl = document.getElementById("lista-episodios");
 const btnPlay = document.getElementById("btn-play");
 const btnAuto = document.getElementById("btn-auto");
@@ -221,10 +226,11 @@ if (btnAuto) {
     autoPlayContinuo = !autoPlayContinuo;
     localStorage.setItem("ama_podcast_autoplay", JSON.stringify(autoPlayContinuo));
     actualizarBotonAuto();
+    precargarSiguienteSiProcede();
   };
 }
 
-// 5. AUTENTICACIÓN Y SINCRONIZACIÓN POR USUARIO (usuarios/\$uid)
+// 5. AUTENTICACIÓN Y SINCRONIZACIÓN POR USUARIO (usuarios/$uid)
 const auth = getAuth();
 let currentUid = null;
 
@@ -302,6 +308,24 @@ function localizarPistaEnCatalogo(parteId) {
     }
   }
   return null;
+}
+
+function precargarSiguienteSiProcede() {
+  if (!autoPlayContinuo || !pistaActual || !audio.duration) return;
+  const restante = audio.duration - audio.currentTime;
+
+  // Cuando queden menos de 25 segundos, preparamos la siguiente pista en segundo plano
+  if (restante > 0 && restante <= 25) {
+    const info = localizarPistaEnCatalogo(pistaActual.id);
+    if (info) {
+      const siguiente = info.tema.partes[info.indiceParte + 1];
+      if (siguiente && urlPrecargada !== siguiente.archivo) {
+        urlPrecargada = siguiente.archivo;
+        audioPreload.src = siguiente.archivo;
+        audioPreload.load();
+      }
+    }
+  }
 }
 
 function verificarTemaCompleto(parteId) {
@@ -433,15 +457,17 @@ function renderLista() {
   });
 }
 
-function cargarPista(ep, tituloTema, esReintento = false) {
-  if (pistaActual && pistaActual.id !== ep.id) {
+function cargarPista(ep, tituloTema, intento = 1) {
+  if (pistaActual && pistaActual.id !== ep.id && intento === 1) {
     guardarProgreso(true);
   }
 
   bloqueandoGuardado = false;
   const nombreCompleto = `${tituloTema} · ${ep.titulo}`;
   pistaActual = { ...ep, nombreCompleto, tituloTema };
-  currentTitle.textContent = "Cargando " + nombreCompleto + "...";
+  currentTitle.textContent = intento === 1
+    ? `Cargando ${nombreCompleto}...`
+    : `Reintentando (${intento}/3) ${nombreCompleto}...`;
 
   audio.onloadedmetadata = null;
   audio.onerror = null;
@@ -469,7 +495,7 @@ function cargarPista(ep, tituloTema, esReintento = false) {
         })
         .catch(() => {
           btnPlay.textContent = "▶";
-          currentTitle.textContent = "Listo: " + nombreCompleto;
+          currentTitle.textContent = "Listo (pulsa ▶): " + nombreCompleto;
         });
     }
     actualizarMediaSession(nombreCompleto);
@@ -477,11 +503,16 @@ function cargarPista(ep, tituloTema, esReintento = false) {
   };
 
   audio.onerror = () => {
-    if (!esReintento) {
-      setTimeout(() => cargarPista(ep, tituloTema, true), 800);
+    if (intento < 3) {
+      const espera = intento * 1500;
+      setTimeout(() => {
+        if (pistaActual && pistaActual.id === ep.id) {
+          cargarPista(ep, tituloTema, intento + 1);
+        }
+      }, espera);
       return;
     }
-    currentTitle.textContent = "⚠️ Error al cargar el audio desde GitHub";
+    currentTitle.textContent = "⚠️ Error de red al cargar desde GitHub (pulsa ▶ para reintentar)";
     btnPlay.textContent = "▶";
   };
 
@@ -526,6 +557,7 @@ audio.ontimeupdate = () => {
   progressBar.style.width = `${pct}%`;
   timeCurrent.textContent = formatTime(audio.currentTime);
   currentPercent.textContent = `${pct}%`;
+  precargarSiguienteSiProcede();
   guardarProgreso(false, false);
 };
 
@@ -554,8 +586,16 @@ audio.onended = () => {
 
 btnPlay.onclick = () => {
   if (!pistaActual) return;
-  if (audio.paused) { audio.play(); btnPlay.textContent = "❚❚"; }
-  else { audio.pause(); }
+  if (audio.error) {
+    cargarPista(pistaActual, pistaActual.tituloTema);
+    return;
+  }
+  if (audio.paused) {
+    audio.play();
+    btnPlay.textContent = "❚❚";
+  } else {
+    audio.pause();
+  }
 };
 
 document.getElementById("btn-back").onclick = () => { if (pistaActual) audio.currentTime = Math.max(0, audio.currentTime - 15); };
